@@ -192,18 +192,27 @@ object PieceDetector {
             if (!overlaps) deduped.add(c)
         }
 
-        val sortedRadii = deduped.map { it.measuredRadius }.sorted()
-        val medianRadius = sortedRadii[sortedRadii.size / 2]
+        // Pick Striker accurately:
+        // 1. Prefer the player's bottom baseline band (y 77%..92%) with realistic single-disc radius (20..46).
+        // 2. Fall back to top baseline band (y 8%..23%) only if no bottom-baseline striker is found.
+        // 3. Reject huge merged coin clusters (>46) and tiny specks (<20).
+        val validStrikerPool = deduped.filter { c ->
+            c.measuredRadius in 20.0..46.0 &&
+                c.position.x in (boardSize * 0.14)..(boardSize * 0.86) &&
+                c.score >= 0.42
+        }
+        val bottomBaselinePool = validStrikerPool.filter { it.position.y in (boardSize * 0.77)..(boardSize * 0.92) }
+        val topBaselinePool = validStrikerPool.filter { it.position.y in (boardSize * 0.08)..(boardSize * 0.23) }
 
-        // Pick Striker as the largest circular disc (strong preference for baseline Y bands).
-        val strikerCandidate = deduped.maxByOrNull { c ->
-            val onBaseline = (c.position.y >= boardSize * 0.72 || c.position.y <= boardSize * 0.28) &&
-                c.position.x in (boardSize * 0.14)..(boardSize * 0.86)
-            val bonus = if (onBaseline) 6.0 else 0.0
-            c.measuredRadius + bonus
-        }?.takeIf { c ->
-            c.measuredRadius >= medianRadius * 1.06 ||
-                (c.position.y >= boardSize * 0.72 && c.position.x in (boardSize * 0.16)..(boardSize * 0.84))
+        val strikerCandidate = when {
+            bottomBaselinePool.isNotEmpty() -> bottomBaselinePool.maxByOrNull { it.measuredRadius * 0.7 + it.score * 18.0 }
+            topBaselinePool.isNotEmpty() -> topBaselinePool.maxByOrNull { it.measuredRadius * 0.7 + it.score * 18.0 }
+            else -> {
+                val sortedRadii = deduped.map { it.measuredRadius }.sorted()
+                val medianRadius = sortedRadii[sortedRadii.size / 2]
+                validStrikerPool.maxByOrNull { it.measuredRadius }
+                    ?.takeIf { it.measuredRadius >= medianRadius * 1.18 }
+            }
         }
 
         val accepted = mutableListOf<CarromPiece>()
