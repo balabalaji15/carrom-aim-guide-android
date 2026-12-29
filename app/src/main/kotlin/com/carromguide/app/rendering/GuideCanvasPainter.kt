@@ -13,15 +13,23 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import com.carromguide.engine.AimSettings
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
- * Draws a [GuidePlan] onto either:
- * - A hardware-accelerated Android [Canvas] (used by the floating touch-through overlay service)
- * - A Jetpack Compose [DrawScope] (used by the interactive Aim Assistant canvas)
+ * Draws a [GuidePlan] with glowing neon strokes (matching the user's reference mockup):
+ * - Soft translucent outer glow pass beneath crisp inner neon lines.
+ * - Optional protractor ring + degree tick marks around the locked striker.
+ * - Clean high-contrast pill badges for labels (POT, cut°, Bounce).
  */
 object GuideCanvasPainter {
 
     fun drawOnAndroidCanvas(canvas: Canvas, plan: GuidePlan, settings: AimSettings) {
+        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
@@ -33,10 +41,10 @@ object GuideCanvasPainter {
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
-            setShadowLayer(6f, 0f, 1f, 0xCC000000.toInt())
+            setShadowLayer(8f, 0f, 1.5f, 0xE6000000.toInt())
         }
 
-        // Rings first
+        // Rings first (with subtle glow on pockets, striker, ghost, target)
         for (ring in plan.rings) {
             val baseColor = GuidePalette.androidColor(ring.role, settings)
             if (ring.fillOpacity > 0f) {
@@ -44,14 +52,25 @@ object GuideCanvasPainter {
                 canvas.drawCircle(ring.center.x.toFloat(), ring.center.y.toFloat(), ring.radius, fillPaint)
             }
             if (ring.width > 0f && ring.opacity > 0f) {
+                val dashEffect = if (ring.dash.isNotEmpty()) DashPathEffect(ring.dash, 0f) else null
+                if (ring.role == GuideRole.POCKET_SELECTED || ring.role == GuideRole.TARGET || ring.role == GuideRole.STRIKER_OUTLINE) {
+                    glowPaint.color = withAlpha(baseColor, ring.opacity * 0.30f)
+                    glowPaint.strokeWidth = ring.width * 2.8f
+                    glowPaint.pathEffect = dashEffect
+                    canvas.drawCircle(ring.center.x.toFloat(), ring.center.y.toFloat(), ring.radius, glowPaint)
+                }
                 strokePaint.color = withAlpha(baseColor, ring.opacity)
                 strokePaint.strokeWidth = ring.width
-                strokePaint.pathEffect = if (ring.dash.isNotEmpty()) DashPathEffect(ring.dash, 0f) else null
+                strokePaint.pathEffect = dashEffect
                 canvas.drawCircle(ring.center.x.toFloat(), ring.center.y.toFloat(), ring.radius, strokePaint)
+            }
+            // Draw crisp protractor ticks around the locked Striker ring (mockup style).
+            if (ring.role == GuideRole.STRIKER_OUTLINE) {
+                drawProtractorTicks(canvas, ring.center.x.toFloat(), ring.center.y.toFloat(), ring.radius * 1.9f, glowPaint)
             }
         }
 
-        // Strokes
+        // Strokes with soft neon glow underneath
         val path = Path()
         for (stroke in plan.strokes) {
             if (stroke.points.size < 2) continue
@@ -60,9 +79,20 @@ object GuideCanvasPainter {
             for (i in 1 until stroke.points.size) {
                 path.lineTo(stroke.points[i].x.toFloat(), stroke.points[i].y.toFloat())
             }
-            strokePaint.color = withAlpha(GuidePalette.androidColor(stroke.role, settings), stroke.opacity)
+            val color = GuidePalette.androidColor(stroke.role, settings)
+            val dashEffect = if (stroke.dash.isNotEmpty()) DashPathEffect(stroke.dash, 0f) else null
+
+            // Outer neon glow pass for main aim & coin trajectory lines
+            if (stroke.role == GuideRole.AIM || stroke.role == GuideRole.COIN_PATH || stroke.role == GuideRole.CHAIN_PATH_1) {
+                glowPaint.color = withAlpha(color, stroke.opacity * 0.32f)
+                glowPaint.strokeWidth = stroke.width * 3.1f
+                glowPaint.pathEffect = dashEffect
+                canvas.drawPath(path, glowPaint)
+            }
+
+            strokePaint.color = withAlpha(color, stroke.opacity)
             strokePaint.strokeWidth = stroke.width
-            strokePaint.pathEffect = if (stroke.dash.isNotEmpty()) DashPathEffect(stroke.dash, 0f) else null
+            strokePaint.pathEffect = dashEffect
             canvas.drawPath(path, strokePaint)
         }
 
@@ -71,6 +101,25 @@ object GuideCanvasPainter {
             labelPaint.color = GuidePalette.androidColor(label.role, settings)
             labelPaint.textSize = label.fontSize * 1.15f
             canvas.drawText(label.text, label.anchor.x.toFloat(), label.anchor.y.toFloat(), labelPaint)
+        }
+    }
+
+    private fun drawProtractorTicks(canvas: Canvas, cx: Float, cy: Float, radius: Float, paint: Paint) {
+        paint.pathEffect = null
+        paint.color = 0x55FFFFFF
+        paint.strokeWidth = 1.6f
+        canvas.drawCircle(cx, cy, radius, paint)
+        for (deg in 0 until 360 step 15) {
+            val rad = Math.toRadians(deg.toDouble())
+            val inner = if (deg % 45 == 0) radius - 9f else radius - 5f
+            val outer = radius + 3f
+            canvas.drawLine(
+                cx + (cos(rad) * inner).toFloat(),
+                cy + (sin(rad) * inner).toFloat(),
+                cx + (cos(rad) * outer).toFloat(),
+                cy + (sin(rad) * outer).toFloat(),
+                paint
+            )
         }
     }
 
@@ -103,6 +152,13 @@ object GuideCanvasPainter {
                 for (i in 1 until stroke.points.size) {
                     lineTo(stroke.points[i].x.toFloat(), stroke.points[i].y.toFloat())
                 }
+            }
+            if (stroke.role == GuideRole.AIM || stroke.role == GuideRole.COIN_PATH) {
+                drawPath(
+                    path = path,
+                    color = color.copy(alpha = stroke.opacity * 0.28f),
+                    style = Stroke(width = stroke.width * 2.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
             }
             drawPath(
                 path = path,

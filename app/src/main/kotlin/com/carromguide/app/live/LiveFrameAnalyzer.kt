@@ -72,7 +72,12 @@ object LiveFrameAnalyzer {
         val geometry = BoardGeometry.create(quad)
             ?: return LiveAnalysisResult(summary = "Invalid board geometry.")
 
-        val pockets = refinePocketCenters(frame, geometry, settings.pockets)
+        // Once the 4 pockets are detected, keep them FIXED so corner rings never wobble!
+        val pockets = if (previous != null && previous.pockets.size == 4 && previous.boardDetected) {
+            previous.pockets
+        } else {
+            refinePocketCenters(frame, geometry, settings.pockets)
+        }
         val pieces = PieceDetector.detect(frame, geometry, pockets)
         val coins = pieces.filter { it.kind != PieceKind.STRIKER }
         val striker = pieces.firstOrNull { it.kind == PieceKind.STRIKER }

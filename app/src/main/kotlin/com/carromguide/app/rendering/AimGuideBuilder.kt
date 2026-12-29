@@ -47,7 +47,7 @@ object AimGuideBuilder {
             return max(1f, ((c.distance(rx) + c.distance(ry)) / 2.0).toFloat())
         }
 
-        // 1. Pockets
+        // 1. Pockets (dashed cyan rings matching reference image)
         val pockets = input.pocketsOverride?.takeIf { it.isNotEmpty() } ?: settings.pockets
         for (pocket in pockets) {
             val center = imgPt(pocket.center)
@@ -57,20 +57,20 @@ object AimGuideBuilder {
                 GuideRing(
                     center = center,
                     radius = radius,
-                    role = if (isSelected) GuideRole.POCKET_SELECTED else GuideRole.POCKET,
-                    width = (if (isSelected) 2.4f else 1.3f) * safeUnit,
-                    dash = if (isSelected) floatArrayOf() else floatArrayOf(5f * safeUnit, 5f * safeUnit),
-                    opacity = if (isSelected) 0.95f else 0.45f,
-                    fillOpacity = if (isSelected) 0.12f else 0f
+                    role = if (isSelected) GuideRole.COIN_PATH else GuideRole.COIN_PATH,
+                    width = (if (isSelected) 2.6f else 1.5f) * safeUnit,
+                    dash = floatArrayOf(5f * safeUnit, 4f * safeUnit),
+                    opacity = if (isSelected) 0.95f else 0.62f,
+                    fillOpacity = if (isSelected) 0.14f else 0.04f
                 )
             )
-            if (isSelected && settings.showLabels) {
+            if (settings.showLabels) {
                 labels.add(
                     GuideLabel(
-                        text = pocket.shortName,
-                        anchor = Vec2(center.x + radius * 0.78, center.y + radius * 0.78),
-                        role = GuideRole.POCKET_SELECTED,
-                        fontSize = 11f * safeUnit
+                        text = if (isSelected) "${pocket.shortName} (Target)" else "P${pocket.index + 1}",
+                        anchor = Vec2(center.x, center.y + radius + 12.0 * safeUnit),
+                        role = if (isSelected) GuideRole.COIN_PATH else GuideRole.LABEL,
+                        fontSize = 9.5f * safeUnit
                     )
                 )
             }
@@ -260,17 +260,31 @@ object AimGuideBuilder {
                 )
             )
             addArrowhead(strokes, from, to, role, 12f * safeUnit, lineWidth * 0.92f, lineOpacity * 0.95f)
+            // Triple chevron midpoint marker matching reference image.
+            val midPt = (from + to) * 0.5
+            addArrowhead(strokes, from, midPt, role, 9f * safeUnit, lineWidth * 0.78f, lineOpacity * 0.90f)
 
             for (i in 1 until coinPath.points.size - 1) {
+                val bFrom = imgPt(coinPath.points[i])
+                val bTo = imgPt(coinPath.points[i + 1])
                 strokes.add(
                     GuideStroke(
-                        points = listOf(imgPt(coinPath.points[i]), imgPt(coinPath.points[i + 1])),
-                        role = role,
+                        points = listOf(bFrom, bTo),
+                        role = GuideRole.TARGET,
                         width = lineWidth * 0.72f,
                         dash = floatArrayOf(8f * safeUnit, 7f * safeUnit),
-                        opacity = lineOpacity * 0.65f
+                        opacity = lineOpacity * 0.78f
                     )
                 )
+                // Bounce dot marker at cushion contact
+                rings.add(
+                    GuideRing(bFrom, 4.2f * safeUnit, GuideRole.TARGET, 1.8f * safeUnit, opacity = 0.9f, fillOpacity = 0.25f)
+                )
+                if (settings.showLabels) {
+                    labels.add(
+                        GuideLabel("Bounce", Vec2(bFrom.x, bFrom.y + 13.0 * safeUnit), GuideRole.TARGET, 8.8f * safeUnit)
+                    )
+                }
             }
 
             coinPath.pocketIndex?.let { pIndex ->

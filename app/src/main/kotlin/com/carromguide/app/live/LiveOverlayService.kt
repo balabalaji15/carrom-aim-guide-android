@@ -391,7 +391,7 @@ class LiveOverlayService : Service() {
             textPaint.textSize = 11.5f * density
             val textW = textPaint.measureText(statusText)
             val left = 14f * density
-            val top = 44f * density
+            val top = 96f * density
             val rect = RectF(left, top, left + textW + padX * 2f, top + 24f * density)
             canvas.drawRoundRect(rect, 12f * density, 12f * density, pillPaint)
             canvas.drawRoundRect(rect, 12f * density, 12f * density, pillStroke)

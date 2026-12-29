@@ -13,13 +13,10 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Pure Kotlin connected-component disc detector for carrom coins & striker.
- *
- * Key accuracy improvements:
- * - Higher-resolution 400px analysis grid with 5x5 median wood background sampling.
- * - Adaptive foreground color distance so white, black, and red/queen coins stand out cleanly.
- * - Relative-size striker identification: the largest circular disc on the board
- *   (especially near a baseline) is reliably promoted to Striker even under perspective scaling.
+ * Pure Kotlin connected-component disc detector tuned for real Carrom Pool / Disc Pool screenshots:
+ * - Adaptive 5x5 median wood/surface color sampling.
+ * - Bevel-tolerant roundness filtering (keeps glossy white/black/red coins, drops text/UI blobs).
+ * - Baseline-aware largest-disc Striker locking (supports red/gold/patterned strikers with no rigid pixel floor).
  */
 object PieceDetector {
 
@@ -37,7 +34,7 @@ object PieceDetector {
         val h = bitmap.height
         if (w < 64 || h < 64) return emptyList()
 
-        val maxDim = 400
+        val maxDim = 420
         val scale = min(1f, maxDim.toFloat() / max(w, h))
         val sw = max(32, (w * scale).toInt())
         val sh = max(32, (h * scale).toInt())
@@ -50,7 +47,7 @@ object PieceDetector {
         val bgRList = ArrayList<Int>(25)
         val bgGList = ArrayList<Int>(25)
         val bgBList = ArrayList<Int>(25)
-        val grid = listOf(180.0, 340.0, 500.0, 660.0, 820.0)
+        val grid = listOf(190.0, 345.0, 500.0, 655.0, 810.0)
         for (bx in grid) {
             for (by in grid) {
                 val p = geometry.imagePoint(Vec2(bx, by))
@@ -65,6 +62,7 @@ object PieceDetector {
         val bgR = bgRList.sorted()[bgRList.size / 2]
         val bgG = bgGList.sorted()[bgGList.size / 2]
         val bgB = bgBList.sorted()[bgBList.size / 2]
+        val bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB
 
         // Foreground mask inside the board quad.
         val fg = BooleanArray(sw * sh)
@@ -74,14 +72,15 @@ object PieceDetector {
             for (x in 0 until sw) {
                 val origX = x / scale.toDouble()
                 val bp = geometry.boardPoint(Vec2(origX, origY))
-                if (bp.x < 10 || bp.x > geometry.size - 10 || bp.y < 10 || bp.y > geometry.size - 10) continue
+                if (bp.x < 12 || bp.x > geometry.size - 12 || bp.y < 12 || bp.y > geometry.size - 12) continue
                 val c = pixels[rowOff + x]
                 val r = Color.red(c)
                 val g = Color.green(c)
                 val b = Color.blue(c)
                 val colorDist = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
-                val lumDiff = abs((0.299 * r + 0.587 * g + 0.114 * b) - (0.299 * bgR + 0.587 * bgG + 0.114 * bgB))
-                if (colorDist > 52 || lumDiff > 32.0) {
+                val lumDiff = abs((0.299 * r + 0.587 * g + 0.114 * b) - bgLum)
+                // Ignore subtle wood grain lines; capture white, black, red, and striker discs.
+                if (colorDist > 58 || lumDiff > 36.0) {
                     fg[rowOff + x] = true
                 }
             }
@@ -133,16 +132,15 @@ object PieceDetector {
                 if (y + 1 < sh && fg[idx + sw] && !visited[idx + sw]) { visited[idx + sw] = true; queue[tail++] = idx + sw }
             }
 
-            if (count < 16) continue
+            if (count < 14) continue
             val bw = (maxX - minX + 1).toDouble()
             val bh = (maxY - minY + 1).toDouble()
             val aspect = bw / max(1.0, bh)
-            // Strict round-only filter: reject UI buttons, arrows, shadows, and text blobs.
-            if (aspect !in 0.76..1.32) continue
+            // Keep round discs (allowing slight bevel/shadow distortion).
+            if (aspect !in 0.72..1.38) continue
 
             val fillRatio = count / (bw * bh)
-            // Ideal filled disc covers π/4 ≈ 0.785 of its bounding box.
-            if (fillRatio !in 0.62..0.92) continue
+            if (fillRatio !in 0.54..0.95) continue
 
             val centerPx = Vec2((sumX.toDouble() / count) / scale, (sumY.toDouble() / count) / scale)
             val radPx = ((bw + bh) / 4.0) / scale
@@ -150,15 +148,23 @@ object PieceDetector {
             if (!centerBoard.isFinite || centerBoard.x !in 0.0..geometry.size || centerBoard.y !in 0.0..geometry.size) continue
 
             val radBoard = geometry.boardRadius(centerPx, radPx)
-            if (radBoard !in 14.0..52.0) continue
+            if (radBoard !in 12.0..58.0) continue
 
+            // Ignore painted corner pockets.
             val nearPocket = pocketModels.any {
-                it.center.distance(centerBoard) < it.radius + radBoard * 0.68
+                it.center.distance(centerBoard) < it.radius + radBoard * 0.62
             }
             if (nearPocket) continue
 
-            val circularity = max(0.0, 1.0 - abs(fillRatio - Math.PI / 4.0) / 0.24)
-            if (circularity < 0.45) continue
+            // Ignore the 4 painted baseline end-circles (static orange/red dots at corners of baselines).
+            val isStaticBaselineDot =
+                (abs(centerBoard.y - 150.0) < 35.0 || abs(centerBoard.y - 850.0) < 35.0) &&
+                    (abs(centerBoard.x - 165.0) < 35.0 || abs(centerBoard.x - 835.0) < 35.0)
+            if (isStaticBaselineDot) continue
+
+            val circularity = max(0.0, 1.0 - abs(fillRatio - Math.PI / 4.0) / 0.28)
+            if (circularity < 0.35) continue
+
             candidates.add(
                 Candidate(
                     position = centerBoard,
@@ -181,23 +187,24 @@ object PieceDetector {
         val deduped = mutableListOf<Candidate>()
         for (c in candidates.sortedWith(compareByDescending<Candidate> { it.score }.thenByDescending { it.measuredRadius })) {
             val overlaps = deduped.any {
-                it.position.distance(c.position) < (it.measuredRadius + c.measuredRadius) * 0.58
+                it.position.distance(c.position) < (it.measuredRadius + c.measuredRadius) * 0.56
             }
             if (!overlaps) deduped.add(c)
         }
 
-        // Determine striker as the LARGEST circular disc on the board!
         val sortedRadii = deduped.map { it.measuredRadius }.sorted()
         val medianRadius = sortedRadii[sortedRadii.size / 2]
-        val strikerCandidate = deduped
-            .maxByOrNull { c ->
-                val nearBaseline = c.position.y >= boardSize * 0.72 || c.position.y <= boardSize * 0.28
-                c.measuredRadius + if (nearBaseline) 3.5 else 0.0
-            }
-            ?.takeIf { c ->
-                c.measuredRadius >= max(26.0, medianRadius * 1.14) ||
-                    (deduped.size == 1 && c.measuredRadius >= 24.0)
-            }
+
+        // Pick Striker as the largest circular disc (strong preference for baseline Y bands).
+        val strikerCandidate = deduped.maxByOrNull { c ->
+            val onBaseline = (c.position.y >= boardSize * 0.72 || c.position.y <= boardSize * 0.28) &&
+                c.position.x in (boardSize * 0.14)..(boardSize * 0.86)
+            val bonus = if (onBaseline) 6.0 else 0.0
+            c.measuredRadius + bonus
+        }?.takeIf { c ->
+            c.measuredRadius >= medianRadius * 1.06 ||
+                (c.position.y >= boardSize * 0.72 && c.position.x in (boardSize * 0.16)..(boardSize * 0.84))
+        }
 
         val accepted = mutableListOf<CarromPiece>()
         var coinCount = 0
@@ -233,12 +240,12 @@ object PieceDetector {
         val minC = min(r, min(g, b))
         val saturation = if (maxC > 1.0) (maxC - minC) / maxC else 0.0
 
-        // Queen: red / pink / magenta tint
-        if (r > 68 && r > g * 1.24 && r > b * 1.20 && (r - max(g, b)) > 22 && saturation > 0.28) {
+        // Queen / Red coin
+        if (r > 72 && r > g * 1.25 && r > b * 1.20 && (r - max(g, b)) > 24 && saturation > 0.28) {
             return PieceKind.QUEEN
         }
-        // Black coin: dark neutral
-        if (brightness < 110 && saturation < 0.48) {
+        // Black coin (dark & low saturation)
+        if (brightness < 112 && saturation < 0.45) {
             return PieceKind.BLACK
         }
         return PieceKind.WHITE
