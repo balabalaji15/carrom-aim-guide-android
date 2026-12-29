@@ -148,7 +148,7 @@ object PieceDetector {
             if (!centerBoard.isFinite || centerBoard.x !in 0.0..geometry.size || centerBoard.y !in 0.0..geometry.size) continue
 
             val radBoard = geometry.boardRadius(centerPx, radPx)
-            if (radBoard !in 12.0..58.0) continue
+            if (radBoard !in 12.0..68.0) continue
 
             // Ignore painted corner pockets.
             val nearPocket = pocketModels.any {
@@ -192,27 +192,16 @@ object PieceDetector {
             if (!overlaps) deduped.add(c)
         }
 
-        // Pick Striker accurately:
-        // 1. Prefer the player's bottom baseline band (y 77%..92%) with realistic single-disc radius (20..46).
-        // 2. Fall back to top baseline band (y 8%..23%) only if no bottom-baseline striker is found.
-        // 3. Reject huge merged coin clusters (>46) and tiny specks (<20).
+        // Pick Striker directly as the LARGEST circular piece on the board!
+        // Allow up to radius 68 so glowing/dragged strikers with aim halos are NEVER dropped.
         val validStrikerPool = deduped.filter { c ->
-            c.measuredRadius in 20.0..46.0 &&
-                c.position.x in (boardSize * 0.14)..(boardSize * 0.86) &&
-                c.score >= 0.42
+            c.measuredRadius in 18.0..68.0 && c.score >= 0.30
         }
-        val bottomBaselinePool = validStrikerPool.filter { it.position.y in (boardSize * 0.77)..(boardSize * 0.92) }
-        val topBaselinePool = validStrikerPool.filter { it.position.y in (boardSize * 0.08)..(boardSize * 0.23) }
-
-        val strikerCandidate = when {
-            bottomBaselinePool.isNotEmpty() -> bottomBaselinePool.maxByOrNull { it.measuredRadius * 0.7 + it.score * 18.0 }
-            topBaselinePool.isNotEmpty() -> topBaselinePool.maxByOrNull { it.measuredRadius * 0.7 + it.score * 18.0 }
-            else -> {
-                val sortedRadii = deduped.map { it.measuredRadius }.sorted()
-                val medianRadius = sortedRadii[sortedRadii.size / 2]
-                validStrikerPool.maxByOrNull { it.measuredRadius }
-                    ?.takeIf { it.measuredRadius >= medianRadius * 1.18 }
-            }
+        val strikerCandidate = validStrikerPool.maxByOrNull { c ->
+            val onBaseline = (c.position.y in (boardSize * 0.70)..(boardSize * 0.94) ||
+                c.position.y in (boardSize * 0.06)..(boardSize * 0.30)) &&
+                c.position.x in (boardSize * 0.12)..(boardSize * 0.88)
+            c.measuredRadius + if (onBaseline) 3.0 else 0.0
         }
 
         val accepted = mutableListOf<CarromPiece>()

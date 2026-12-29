@@ -82,9 +82,10 @@ object LiveFrameAnalyzer {
         val geometry = BoardGeometry.create(quad)
             ?: return LiveAnalysisResult(summary = "Invalid board geometry — tap SET to adjust.")
 
-        // When manually locked, pockets sit at exact inset relative to locked corners (100% FIXED).
+        // When manually locked, the user dragged P1-P4 DIRECTLY onto the 4 pocket centers,
+        // so use inset = 0.0 so the drawn pocket rings stay 100% ALIGNED with P1-P4 (no inward jump!).
         val pockets = if (lockedQuadNorm != null) {
-            settings.pockets
+            Pocket.all(inset = 0.0, radius = settings.pocketRadius)
         } else if (previous != null && previous.pockets.size == 4 && previous.boardDetected) {
             previous.pockets
         } else {
