@@ -138,6 +138,16 @@ fun LiveAssistScreen(settingsStore: SettingsStore) {
             Text(if (isRunning) "Stop Live Overlay" else "Start Live Overlay", fontWeight = FontWeight.Bold)
         }
 
+        val lockedQuad by settingsStore.lockedQuad.collectAsState()
+        if (lockedQuad != null) {
+            OutlinedButton(
+                onClick = { settingsStore.setLockedQuad(null) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Unlock / Reset Saved Pockets")
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -147,10 +157,10 @@ fun LiveAssistScreen(settingsStore: SettingsStore) {
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text("How it works", color = CarromTheme.Lime, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            Text("1. Grant overlay permission once.", color = CarromTheme.TextSecondary, fontSize = 12.sp)
-            Text("2. Tap Start Live Overlay & approve screen capture.", color = CarromTheme.TextSecondary, fontSize = 12.sp)
-            Text("3. Switch to your game or carrom board — the transparent guide updates smoothly showing striker line, ghost ball, coin path, and chain collisions.", color = CarromTheme.TextSecondary, fontSize = 12.sp)
-            Text("4. All image analysis runs 100% on-device; nothing is uploaded.", color = CarromTheme.TextTertiary, fontSize = 12.sp)
+            Text("1. Grant overlay permission once & tap Start Live Overlay.", color = CarromTheme.TextSecondary, fontSize = 12.sp)
+            Text("2. On the game screen, tap SET → drag P1..P4 circles directly over the 4 pocket holes → tap SAVE.", color = CarromTheme.TextSecondary, fontSize = 12.sp)
+            Text("3. Pockets stay 100% FIXED. Aim lines turn ON automatically whenever you drag/aim the striker!", color = CarromTheme.TextSecondary, fontSize = 12.sp)
+            Text("4. Tap ALL / W / R / B to filter which coin trajectories to highlight.", color = CarromTheme.TextSecondary, fontSize = 12.sp)
         }
     }
 }

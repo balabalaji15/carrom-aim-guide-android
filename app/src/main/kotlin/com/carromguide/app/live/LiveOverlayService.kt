@@ -10,10 +10,13 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -25,8 +28,11 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.util.DisplayMetrics
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.carromguide.app.CarromAimGuideApp
 import com.carromguide.app.R
@@ -34,16 +40,21 @@ import com.carromguide.app.rendering.AimGuideBuilder
 import com.carromguide.app.rendering.GuideCanvasPainter
 import com.carromguide.app.rendering.GuideInput
 import com.carromguide.app.rendering.GuidePlan
+import com.carromguide.engine.AimSettings
 import com.carromguide.engine.BoardGeometry
+import com.carromguide.engine.BoardQuad
+import com.carromguide.engine.PieceKind
 import com.carromguide.engine.Vec2
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Foreground service that captures the screen via [MediaProjection], detects the carrom
- * board/coins/striker (largest disc) and live aim arrow direction at ~13 FPS, and renders
- * a smooth, touch-through transparent overlay right over gameplay via [WindowManager].
+ * Foreground service providing:
+ * 1. One-tap MANUAL 4-POCKET LOCK (drag P1..P4 circles directly over the game's pockets, tap SAVE).
+ *    Saved permanently in SettingsStore so the 4 pockets NEVER shift or wobble again!
+ * 2. Floating touchable filter bar: `ALL | W | R | B | SET` (touches everywhere else pass through).
+ * 3. Drag-only aiming trigger: trajectory lines activate ONLY when the user drags/aims the striker!
  */
 class LiveOverlayService : Service() {
 
@@ -55,9 +66,13 @@ class LiveOverlayService : Service() {
 
     private var windowManager: WindowManager? = null
     private var overlayView: OverlayCanvasView? = null
-    private var controlBarView: android.widget.LinearLayout? = null
-    private val filterButtons = mutableMapOf<com.carromguide.engine.PieceKind?, android.widget.TextView>()
-    @Volatile private var selectedFilter: com.carromguide.engine.PieceKind? = null
+    private var calibrationView: PocketCalibrationOverlayView? = null
+    private var controlBarView: LinearLayout? = null
+    private val filterButtons = mutableMapOf<PieceKind?, TextView>()
+    private var lockButton: TextView? = null
+
+    @Volatile private var selectedFilter: PieceKind? = null
+    @Volatile private var isCalibrating: Boolean = false
     private var lastAnalysis: LiveAnalysisResult? = null
     private var isAnalyzing = false
     private var lastAnalyzeMs = 0L
@@ -120,47 +135,67 @@ class LiveOverlayService : Service() {
     private fun startControlBar() {
         if (controlBarView != null) return
         val density = resources.displayMetrics.density
-        val bar = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding((8 * density).toInt(), (4 * density).toInt(), (8 * density).toInt(), (4 * density).toInt())
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(0xD80A0C0B.toInt())
+            background = GradientDrawable().apply {
+                setColor(0xE00A0C0B.toInt())
                 cornerRadius = 20f * density
                 setStroke((1.5f * density).toInt(), 0xAAC6FF3D.toInt())
             }
         }
 
-        val options = listOf<Pair<com.carromguide.engine.PieceKind?, String>>(
+        val options = listOf<Pair<PieceKind?, String>>(
             null to "ALL",
-            com.carromguide.engine.PieceKind.WHITE to "W",
-            com.carromguide.engine.PieceKind.QUEEN to "R",
-            com.carromguide.engine.PieceKind.BLACK to "B"
+            PieceKind.WHITE to "W",
+            PieceKind.QUEEN to "R",
+            PieceKind.BLACK to "B"
         )
 
         filterButtons.clear()
         for ((kind, label) in options) {
-            val tv = android.widget.TextView(this).apply {
+            val tv = TextView(this).apply {
                 text = label
-                textSize = 12f
+                textSize = 11.5f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 gravity = Gravity.CENTER
-                setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
+                setPadding((9 * density).toInt(), (4 * density).toInt(), (9 * density).toInt(), (4 * density).toInt())
                 setOnClickListener {
                     selectedFilter = kind
                     updateFilterChipStyles()
                 }
             }
-            val lp = android.widget.LinearLayout.LayoutParams(
-                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
-                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginStart = (3 * density).toInt()
-                marginEnd = (3 * density).toInt()
+                marginStart = (2 * density).toInt()
+                marginEnd = (2 * density).toInt()
             }
             bar.addView(tv, lp)
             filterButtons[kind] = tv
         }
+
+        // Manual 4-Pocket Lock button: SET <-> SAVE
+        val setBtn = TextView(this).apply {
+            text = "SET"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
+            setOnClickListener { togglePocketCalibration() }
+        }
+        val setLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginStart = (6 * density).toInt()
+            marginEnd = (2 * density).toInt()
+        }
+        bar.addView(setBtn, setLp)
+        lockButton = setBtn
+
         updateFilterChipStyles()
 
         val barParams = WindowManager.LayoutParams(
@@ -172,26 +207,95 @@ class LiveOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.END
-            x = (12 * density).toInt()
+            x = (10 * density).toInt()
             y = (42 * density).toInt()
         }
         windowManager?.addView(bar, barParams)
         controlBarView = bar
     }
 
+    private fun togglePocketCalibration() {
+        val app = application as CarromAimGuideApp
+        if (!isCalibrating) {
+            isCalibrating = true
+            val initialQuad = app.settingsStore.lockedQuad.value
+                ?: lastAnalysis?.quadNormalized
+                ?: BoardQuad(
+                    topLeft = Vec2(0.08, 0.22),
+                    topRight = Vec2(0.92, 0.22),
+                    bottomRight = Vec2(0.92, 0.76),
+                    bottomLeft = Vec2(0.08, 0.76)
+                )
+            val calView = PocketCalibrationOverlayView(this, initialQuad)
+            val calParams = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            windowManager?.addView(calView, calParams)
+            calibrationView = calView
+            // Bring control bar above calibration view so user can tap SAVE!
+            controlBarView?.let { bar ->
+                runCatching {
+                    val lp = bar.layoutParams
+                    windowManager?.removeView(bar)
+                    windowManager?.addView(bar, lp)
+                }
+            }
+        } else {
+            isCalibrating = false
+            calibrationView?.let { cal ->
+                val quad = cal.getNormalizedQuad()
+                if (quad.isConvex) {
+                    app.settingsStore.setLockedQuad(quad)
+                }
+                runCatching { windowManager?.removeView(cal) }
+            }
+            calibrationView = null
+        }
+        updateFilterChipStyles()
+    }
+
     private fun updateFilterChipStyles() {
         val density = resources.displayMetrics.density
+        val app = application as CarromAimGuideApp
+        val hasLock = app.settingsStore.lockedQuad.value != null
+
         for ((kind, tv) in filterButtons) {
             val active = kind == selectedFilter
             val activeColor = when (kind) {
-                com.carromguide.engine.PieceKind.QUEEN -> 0xFFFF6BCE.toInt()
-                com.carromguide.engine.PieceKind.WHITE -> 0xFFFFFFFF.toInt()
-                com.carromguide.engine.PieceKind.BLACK -> 0xFF9DB9FF.toInt()
+                PieceKind.QUEEN -> 0xFFFF6BCE.toInt()
+                PieceKind.WHITE -> 0xFFFFFFFF.toInt()
+                PieceKind.BLACK -> 0xFF9DB9FF.toInt()
                 else -> 0xFFC6FF3D.toInt()
             }
             tv.setTextColor(if (active) 0xFF0A0C0B.toInt() else 0xFFFFFFFF.toInt())
-            tv.background = android.graphics.drawable.GradientDrawable().apply {
+            tv.background = GradientDrawable().apply {
                 setColor(if (active) activeColor else 0x33FFFFFF)
+                cornerRadius = 12f * density
+            }
+        }
+
+        lockButton?.let { btn ->
+            btn.text = when {
+                isCalibrating -> "SAVE"
+                hasLock -> "LOCKED"
+                else -> "SET"
+            }
+            val bgColor = when {
+                isCalibrating -> 0xFFC6FF3D.toInt()
+                hasLock -> 0xFF5CE1E6.toInt()
+                else -> 0xFFFFC857.toInt()
+            }
+            btn.setTextColor(0xFF0A0C0B.toInt())
+            btn.background = GradientDrawable().apply {
+                setColor(bgColor)
                 cornerRadius = 12f * density
             }
         }
@@ -227,8 +331,7 @@ class LiveOverlayService : Service() {
             setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
                 val now = System.currentTimeMillis()
-                // Fast ~75ms throttle (~13 FPS) for smooth live striker/arrow tracking.
-                if (isAnalyzing || now - lastAnalyzeMs < 75L) {
+                if (isCalibrating || isAnalyzing || now - lastAnalyzeMs < 75L) {
                     image.close()
                     return@setOnImageAvailableListener
                 }
@@ -252,8 +355,16 @@ class LiveOverlayService : Service() {
 
                     val app = application as CarromAimGuideApp
                     val settings = app.settingsStore.settings.value
+                    val lockedQuad = app.settingsStore.lockedQuad.value
                     val activeFilter = selectedFilter
-                    val analysis = LiveFrameAnalyzer.analyze(cropped, settings, lastAnalysis, activeFilter)
+
+                    val analysis = LiveFrameAnalyzer.analyze(
+                        frame = cropped,
+                        settings = settings,
+                        previous = lastAnalysis,
+                        targetFilter = activeFilter,
+                        lockedQuadNorm = lockedQuad
+                    )
                     cropped.recycle()
                     lastAnalysis = analysis
                     _latestResult.value = analysis
@@ -262,7 +373,7 @@ class LiveOverlayService : Service() {
                         analysis.coins.filter { it.kind == activeFilter }
                     } else analysis.coins
 
-                    val normQuad = analysis.quadNormalized
+                    val normQuad = lockedQuad ?: analysis.quadNormalized
                     val plan = if (normQuad != null) {
                         val quadPx = normQuad.scaled(Vec2(screenW.toDouble(), screenH.toDouble()))
                         val geom = BoardGeometry.create(quadPx)
@@ -272,10 +383,10 @@ class LiveOverlayService : Service() {
                                     geometry = geom,
                                     striker = analysis.striker,
                                     coins = visibleCoins,
-                                    targetCoinId = analysis.activeSolution?.firstHitCoinId ?: analysis.primary?.coinId,
-                                    selectedPocketIndex = analysis.activeSolution?.pottedPocketIndex ?: analysis.primary?.pocketIndex,
+                                    targetCoinId = analysis.activeSolution?.firstHitCoinId,
+                                    selectedPocketIndex = analysis.activeSolution?.pottedPocketIndex,
                                     aimAngle = analysis.activeAimAngle ?: -Math.PI / 2.0,
-                                    solution = analysis.activeSolution,
+                                    solution = analysis.activeSolution, // ONLY non-null when dragging/aiming striker!
                                     settings = settings,
                                     showHandle = false,
                                     pocketsOverride = analysis.pockets
@@ -285,14 +396,17 @@ class LiveOverlayService : Service() {
                         } else GuidePlan()
                     } else GuidePlan()
 
-                    val badge = if (analysis.striker != null) {
-                        val mode = if (analysis.isLiveArrowDetected) "AIM LIVE" else "LOCKED"
-                        val wCount = analysis.coins.count { it.kind == com.carromguide.engine.PieceKind.WHITE }
-                        val qCount = analysis.coins.count { it.kind == com.carromguide.engine.PieceKind.QUEEN }
-                        val bCount = analysis.coins.count { it.kind == com.carromguide.engine.PieceKind.BLACK }
-                        "$mode · W:$wCount R:$qCount B:$bCount"
-                    } else {
-                        "Scanning round coins…"
+                    val lockTag = if (lockedQuad != null) "FIXED" else "AUTO"
+                    val badge = when {
+                        analysis.striker != null && analysis.isLiveArrowDetected -> {
+                            val w = analysis.coins.count { it.kind == PieceKind.WHITE }
+                            val r = analysis.coins.count { it.kind == PieceKind.QUEEN }
+                            val b = analysis.coins.count { it.kind == PieceKind.BLACK }
+                            "AIM LIVE · W:$w R:$r B:$b"
+                        }
+                        analysis.striker != null -> "$lockTag · Striker OK (drag to aim)"
+                        lockedQuad != null -> "$lockTag · Drag striker onto board"
+                        else -> "Tap SET to lock 4 pockets"
                     }
 
                     overlayView?.post { overlayView?.updatePlan(plan, settings, badge, metrics.density) }
@@ -323,6 +437,8 @@ class LiveOverlayService : Service() {
         imageReader?.close()
         mediaProjection?.stop()
         handlerThread?.quitSafely()
+        calibrationView?.let { runCatching { windowManager?.removeView(it) } }
+        calibrationView = null
         overlayView?.let { runCatching { windowManager?.removeView(it) } }
         overlayView = null
         controlBarView?.let { runCatching { windowManager?.removeView(it) } }
@@ -347,15 +463,119 @@ class LiveOverlayService : Service() {
             .setOngoing(true)
             .build()
 
+    /** Interactive full-screen overlay letting the user drag 4 corner circles onto the exact pockets. */
+    private class PocketCalibrationOverlayView(
+        context: Context,
+        initialNorm: BoardQuad
+    ) : View(context) {
+        private var tl = initialNorm.topLeft
+        private var tr = initialNorm.topRight
+        private var br = initialNorm.bottomRight
+        private var bl = initialNorm.bottomLeft
+        private var activeIndex = -1
+        private val density = context.resources.displayMetrics.density
+
+        private val dimPaint = Paint().apply { color = 0x55000000 }
+        private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF5CE1E6.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = 3f * density
+            pathEffect = DashPathEffect(floatArrayOf(12f * density, 8f * density), 0f)
+        }
+        private val handleFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x885CE1E6.toInt()
+            style = Paint.Style.FILL
+        }
+        private val handleStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 3f * density
+        }
+        private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            textSize = 13f * density
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(6f, 0f, 1f, 0xFF000000.toInt())
+        }
+
+        fun getNormalizedQuad(): BoardQuad = BoardQuad(tl, tr, br, bl)
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+
+            canvas.drawRect(0f, 0f, w, h, dimPaint)
+
+            val pts = listOf(tl, tr, br, bl).map { Vec2(it.x * w, it.y * h) }
+            val path = Path().apply {
+                moveTo(pts[0].x.toFloat(), pts[0].y.toFloat())
+                lineTo(pts[1].x.toFloat(), pts[1].y.toFloat())
+                lineTo(pts[2].x.toFloat(), pts[2].y.toFloat())
+                lineTo(pts[3].x.toFloat(), pts[3].y.toFloat())
+                close()
+            }
+            canvas.drawPath(path, edgePaint)
+
+            val names = listOf("P1", "P2", "P4", "P3")
+            val r = 24f * density
+            for (i in pts.indices) {
+                val p = pts[i]
+                canvas.drawCircle(p.x.toFloat(), p.y.toFloat(), r, handleFill)
+                canvas.drawCircle(p.x.toFloat(), p.y.toFloat(), r, handleStroke)
+                canvas.drawText(names[i], p.x.toFloat(), p.y.toFloat() + 5f * density, labelPaint)
+            }
+
+            canvas.drawText(
+                "Drag P1–P4 onto the 4 pockets, then tap SAVE",
+                w / 2f,
+                h * 0.14f,
+                labelPaint
+            )
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val w = width.toDouble().coerceAtLeast(1.0)
+            val h = height.toDouble().coerceAtLeast(1.0)
+            val nx = (event.x / w).coerceIn(0.01, 0.99)
+            val ny = (event.y / h).coerceIn(0.01, 0.99)
+            val pt = Vec2(nx, ny)
+
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    val corners = listOf(tl, tr, br, bl)
+                    val nearest = corners.indices.minByOrNull { corners[it].distance(pt) } ?: -1
+                    activeIndex = if (nearest != -1 && corners[nearest].distance(pt) < 0.15) nearest else -1
+                    return activeIndex != -1
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    when (activeIndex) {
+                        0 -> tl = pt
+                        1 -> tr = pt
+                        2 -> br = pt
+                        3 -> bl = pt
+                    }
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    activeIndex = -1
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+    }
+
     private class OverlayCanvasView(context: Context) : View(context) {
         private var currentPlan: GuidePlan = GuidePlan()
-        private var currentSettings = (context.applicationContext as CarromAimGuideApp).settingsStore.settings.value
-        private var statusText: String = "Scanning board…"
+        private var currentSettings: AimSettings = (context.applicationContext as CarromAimGuideApp).settingsStore.settings.value
+        private var statusText: String = "Tap SET to lock 4 pockets"
         private var density: Float = 2.5f
 
-        private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xB80A0C0B.toInt()
-        }
+        private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC0A0C0B.toInt() }
         private val pillStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             color = 0xAAC6FF3D.toInt()
@@ -367,12 +587,7 @@ class LiveOverlayService : Service() {
             textAlign = Paint.Align.LEFT
         }
 
-        fun updatePlan(
-            plan: GuidePlan,
-            settings: com.carromguide.engine.AimSettings,
-            badge: String,
-            screenDensity: Float
-        ) {
+        fun updatePlan(plan: GuidePlan, settings: AimSettings, badge: String, screenDensity: Float) {
             currentPlan = plan
             currentSettings = settings
             statusText = badge
@@ -385,13 +600,11 @@ class LiveOverlayService : Service() {
             if (!currentPlan.isEmpty) {
                 GuideCanvasPainter.drawOnAndroidCanvas(canvas, currentPlan, currentSettings)
             }
-            // Subtle floating live status pill
             val padX = 12f * density
-            val padY = 6f * density
-            textPaint.textSize = 11.5f * density
+            textPaint.textSize = 11f * density
             val textW = textPaint.measureText(statusText)
-            val left = 14f * density
-            val top = 96f * density
+            val left = 12f * density
+            val top = 98f * density
             val rect = RectF(left, top, left + textW + padX * 2f, top + 24f * density)
             canvas.drawRoundRect(rect, 12f * density, 12f * density, pillPaint)
             canvas.drawRoundRect(rect, 12f * density, 12f * density, pillStroke)
