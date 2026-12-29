@@ -107,26 +107,7 @@ object LiveFrameAnalyzer {
             else -> rawArrowAngle
         }
 
-        val targetableCoins = if (targetFilter != null) {
-            coins.filter { it.kind == targetFilter }
-        } else {
-            coins
-        }
-
-        val recommendations = if (striker != null && targetableCoins.isNotEmpty()) {
-            // Pass all coins for accurate blocker/chain physics, filter recommendations to targetFilter!
-            AutoCoach.recommend(
-                striker = striker,
-                coins = coins,
-                pockets = pockets,
-                limit = 12,
-                previousCoinId = previous?.primary?.coinId,
-                previousPocketIndex = previous?.primary?.pocketIndex
-            ).filter { rec -> targetFilter == null || rec.targetKind == targetFilter }.take(3)
-        } else emptyList()
-
-        val primary = recommendations.firstOrNull()
-
+        // Strict aim-angle-only mode: NO automatic shot tracking or AutoCoach suggestions in live overlay!
         val activeAimAngle: Double?
         val activeSolution: ShotSolution?
         val usingLiveArrow: Boolean
@@ -139,7 +120,7 @@ object LiveFrameAnalyzer {
                     striker = striker,
                     coins = coins,
                     pockets = pockets,
-                    targetCoinId = primary?.coinId,
+                    targetCoinId = null,
                     aimAngle = liveArrowAngle,
                     guideLength = settings.guideLength,
                     maxRebounds = settings.effectiveReboundCount,
@@ -147,7 +128,6 @@ object LiveFrameAnalyzer {
                 )
             )
         } else {
-            // Do NOT show random trajectory lines when the user isn't dragging/aiming the striker!
             usingLiveArrow = false
             activeAimAngle = null
             activeSolution = null
@@ -166,8 +146,8 @@ object LiveFrameAnalyzer {
             pockets = pockets,
             striker = striker,
             coins = coins,
-            recommendations = recommendations,
-            primary = primary,
+            recommendations = emptyList(),
+            primary = null,
             activeAimAngle = activeAimAngle,
             activeSolution = activeSolution,
             isLiveArrowDetected = usingLiveArrow,
