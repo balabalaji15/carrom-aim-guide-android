@@ -53,8 +53,21 @@ object LiveFrameAnalyzer {
     ): LiveAnalysisResult {
         val imageSize = Vec2(frame.width.toDouble(), frame.height.toDouble())
         val detection = BoardDetector.detect(frame)
-        val quad = detection.quad ?: previous?.quadNormalized?.scaled(imageSize)
+        val rawQuad = detection.quad ?: previous?.quadNormalized?.scaled(imageSize)
             ?: return LiveAnalysisResult(summary = "Board not found — keep full board visible.")
+        // Stabilize board quad slightly against micro-jitter across live frames.
+        val prevQuad = previous?.quadNormalized?.scaled(imageSize)
+        val quad = if (detection.quad != null && prevQuad != null && rawQuad.meanCornerDistance(prevQuad) < imageSize.x * 0.08) {
+            fun lerp(a: Vec2, b: Vec2) = Vec2(a.x * 0.65 + b.x * 0.35, a.y * 0.65 + b.y * 0.35)
+            BoardQuad(
+                topLeft = lerp(prevQuad.topLeft, rawQuad.topLeft),
+                topRight = lerp(prevQuad.topRight, rawQuad.topRight),
+                bottomRight = lerp(prevQuad.bottomRight, rawQuad.bottomRight),
+                bottomLeft = lerp(prevQuad.bottomLeft, rawQuad.bottomLeft)
+            )
+        } else {
+            rawQuad
+        }
 
         val geometry = BoardGeometry.create(quad)
             ?: return LiveAnalysisResult(summary = "Invalid board geometry.")
