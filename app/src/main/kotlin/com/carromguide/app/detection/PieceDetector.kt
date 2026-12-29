@@ -133,14 +133,16 @@ object PieceDetector {
                 if (y + 1 < sh && fg[idx + sw] && !visited[idx + sw]) { visited[idx + sw] = true; queue[tail++] = idx + sw }
             }
 
-            if (count < 14) continue
+            if (count < 16) continue
             val bw = (maxX - minX + 1).toDouble()
             val bh = (maxY - minY + 1).toDouble()
             val aspect = bw / max(1.0, bh)
-            if (aspect !in 0.60..1.65) continue
+            // Strict round-only filter: reject UI buttons, arrows, shadows, and text blobs.
+            if (aspect !in 0.76..1.32) continue
 
             val fillRatio = count / (bw * bh)
-            if (fillRatio !in 0.42..0.97) continue
+            // Ideal filled disc covers π/4 ≈ 0.785 of its bounding box.
+            if (fillRatio !in 0.62..0.92) continue
 
             val centerPx = Vec2((sumX.toDouble() / count) / scale, (sumY.toDouble() / count) / scale)
             val radPx = ((bw + bh) / 4.0) / scale
@@ -148,14 +150,15 @@ object PieceDetector {
             if (!centerBoard.isFinite || centerBoard.x !in 0.0..geometry.size || centerBoard.y !in 0.0..geometry.size) continue
 
             val radBoard = geometry.boardRadius(centerPx, radPx)
-            if (radBoard !in 13.0..52.0) continue
+            if (radBoard !in 14.0..52.0) continue
 
             val nearPocket = pocketModels.any {
                 it.center.distance(centerBoard) < it.radius + radBoard * 0.68
             }
             if (nearPocket) continue
 
-            val circularity = max(0.0, 1.0 - abs(fillRatio - Math.PI / 4.0) / 0.32)
+            val circularity = max(0.0, 1.0 - abs(fillRatio - Math.PI / 4.0) / 0.24)
+            if (circularity < 0.45) continue
             candidates.add(
                 Candidate(
                     position = centerBoard,

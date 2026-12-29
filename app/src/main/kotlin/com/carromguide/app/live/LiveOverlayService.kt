@@ -55,6 +55,9 @@ class LiveOverlayService : Service() {
 
     private var windowManager: WindowManager? = null
     private var overlayView: OverlayCanvasView? = null
+    private var controlBarView: android.widget.LinearLayout? = null
+    private val filterButtons = mutableMapOf<com.carromguide.engine.PieceKind?, android.widget.TextView>()
+    @Volatile private var selectedFilter: com.carromguide.engine.PieceKind? = null
     private var lastAnalysis: LiveAnalysisResult? = null
     private var isAnalyzing = false
     private var lastAnalyzeMs = 0L
@@ -111,6 +114,87 @@ class LiveOverlayService : Service() {
         }
         windowManager?.addView(view, params)
         overlayView = view
+        startControlBar()
+    }
+
+    private fun startControlBar() {
+        if (controlBarView != null) return
+        val density = resources.displayMetrics.density
+        val bar = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((8 * density).toInt(), (4 * density).toInt(), (8 * density).toInt(), (4 * density).toInt())
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xD80A0C0B.toInt())
+                cornerRadius = 20f * density
+                setStroke((1.5f * density).toInt(), 0xAAC6FF3D.toInt())
+            }
+        }
+
+        val options = listOf<Pair<com.carromguide.engine.PieceKind?, String>>(
+            null to "ALL",
+            com.carromguide.engine.PieceKind.WHITE to "W",
+            com.carromguide.engine.PieceKind.QUEEN to "R",
+            com.carromguide.engine.PieceKind.BLACK to "B"
+        )
+
+        filterButtons.clear()
+        for ((kind, label) in options) {
+            val tv = android.widget.TextView(this).apply {
+                text = label
+                textSize = 12f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
+                setOnClickListener {
+                    selectedFilter = kind
+                    updateFilterChipStyles()
+                }
+            }
+            val lp = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = (3 * density).toInt()
+                marginEnd = (3 * density).toInt()
+            }
+            bar.addView(tv, lp)
+            filterButtons[kind] = tv
+        }
+        updateFilterChipStyles()
+
+        val barParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = (12 * density).toInt()
+            y = (42 * density).toInt()
+        }
+        windowManager?.addView(bar, barParams)
+        controlBarView = bar
+    }
+
+    private fun updateFilterChipStyles() {
+        val density = resources.displayMetrics.density
+        for ((kind, tv) in filterButtons) {
+            val active = kind == selectedFilter
+            val activeColor = when (kind) {
+                com.carromguide.engine.PieceKind.QUEEN -> 0xFFFF6BCE.toInt()
+                com.carromguide.engine.PieceKind.WHITE -> 0xFFFFFFFF.toInt()
+                com.carromguide.engine.PieceKind.BLACK -> 0xFF9DB9FF.toInt()
+                else -> 0xFFC6FF3D.toInt()
+            }
+            tv.setTextColor(if (active) 0xFF0A0C0B.toInt() else 0xFFFFFFFF.toInt())
+            tv.background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(if (active) activeColor else 0x33FFFFFF)
+                cornerRadius = 12f * density
+            }
+        }
     }
 
     private fun startProjection(resultCode: Int, data: Intent) {
@@ -168,10 +252,15 @@ class LiveOverlayService : Service() {
 
                     val app = application as CarromAimGuideApp
                     val settings = app.settingsStore.settings.value
-                    val analysis = LiveFrameAnalyzer.analyze(cropped, settings, lastAnalysis)
+                    val activeFilter = selectedFilter
+                    val analysis = LiveFrameAnalyzer.analyze(cropped, settings, lastAnalysis, activeFilter)
                     cropped.recycle()
                     lastAnalysis = analysis
                     _latestResult.value = analysis
+
+                    val visibleCoins = if (activeFilter != null) {
+                        analysis.coins.filter { it.kind == activeFilter }
+                    } else analysis.coins
 
                     val normQuad = analysis.quadNormalized
                     val plan = if (normQuad != null) {
@@ -182,7 +271,7 @@ class LiveOverlayService : Service() {
                                 GuideInput(
                                     geometry = geom,
                                     striker = analysis.striker,
-                                    coins = analysis.coins,
+                                    coins = visibleCoins,
                                     targetCoinId = analysis.activeSolution?.firstHitCoinId ?: analysis.primary?.coinId,
                                     selectedPocketIndex = analysis.activeSolution?.pottedPocketIndex ?: analysis.primary?.pocketIndex,
                                     aimAngle = analysis.activeAimAngle ?: -Math.PI / 2.0,
@@ -197,10 +286,13 @@ class LiveOverlayService : Service() {
                     } else GuidePlan()
 
                     val badge = if (analysis.striker != null) {
-                        val mode = if (analysis.isLiveArrowDetected) "AIM LIVE" else "BEST SHOT"
-                        "$mode · ${analysis.coins.size} coins"
+                        val mode = if (analysis.isLiveArrowDetected) "AIM LIVE" else "LOCKED"
+                        val wCount = analysis.coins.count { it.kind == com.carromguide.engine.PieceKind.WHITE }
+                        val qCount = analysis.coins.count { it.kind == com.carromguide.engine.PieceKind.QUEEN }
+                        val bCount = analysis.coins.count { it.kind == com.carromguide.engine.PieceKind.BLACK }
+                        "$mode · W:$wCount R:$qCount B:$bCount"
                     } else {
-                        "Scanning board…"
+                        "Scanning round coins…"
                     }
 
                     overlayView?.post { overlayView?.updatePlan(plan, settings, badge, metrics.density) }
@@ -233,6 +325,8 @@ class LiveOverlayService : Service() {
         handlerThread?.quitSafely()
         overlayView?.let { runCatching { windowManager?.removeView(it) } }
         overlayView = null
+        controlBarView?.let { runCatching { windowManager?.removeView(it) } }
+        controlBarView = null
         super.onDestroy()
     }
 

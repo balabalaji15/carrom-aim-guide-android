@@ -48,7 +48,8 @@ object LiveFrameAnalyzer {
     fun analyze(
         frame: Bitmap,
         settings: AimSettings,
-        previous: LiveAnalysisResult?
+        previous: LiveAnalysisResult?,
+        targetFilter: PieceKind? = null
     ): LiveAnalysisResult {
         val imageSize = Vec2(frame.width.toDouble(), frame.height.toDouble())
         val detection = BoardDetector.detect(frame)
@@ -76,15 +77,22 @@ object LiveFrameAnalyzer {
             else -> rawArrowAngle
         }
 
-        val recommendations = if (striker != null && coins.isNotEmpty()) {
+        val targetableCoins = if (targetFilter != null) {
+            coins.filter { it.kind == targetFilter }
+        } else {
+            coins
+        }
+
+        val recommendations = if (striker != null && targetableCoins.isNotEmpty()) {
+            // Pass all coins for accurate blocker/chain physics, filter recommendations to targetFilter!
             AutoCoach.recommend(
                 striker = striker,
                 coins = coins,
                 pockets = pockets,
-                limit = 3,
+                limit = 12,
                 previousCoinId = previous?.primary?.coinId,
                 previousPocketIndex = previous?.primary?.pocketIndex
-            )
+            ).filter { rec -> targetFilter == null || rec.targetKind == targetFilter }.take(3)
         } else emptyList()
 
         val primary = recommendations.firstOrNull()

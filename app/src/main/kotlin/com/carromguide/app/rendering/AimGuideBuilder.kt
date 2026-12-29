@@ -102,13 +102,24 @@ object AimGuideBuilder {
                     )
                 }
             } else {
+                val coinRole = when (coin.kind) {
+                    com.carromguide.engine.PieceKind.QUEEN -> GuideRole.CHAIN_PATH_1
+                    com.carromguide.engine.PieceKind.WHITE -> GuideRole.COIN_OUTLINE
+                    com.carromguide.engine.PieceKind.BLACK -> GuideRole.DEFLECTION
+                    com.carromguide.engine.PieceKind.STRIKER -> GuideRole.STRIKER_OUTLINE
+                }
+                val coinOpacity = when (coin.kind) {
+                    com.carromguide.engine.PieceKind.QUEEN -> 0.90f
+                    com.carromguide.engine.PieceKind.WHITE -> 0.72f
+                    else -> 0.50f
+                }
                 rings.add(
                     GuideRing(
                         center = center,
                         radius = radius,
-                        role = GuideRole.COIN_OUTLINE,
-                        width = 1.2f * safeUnit,
-                        opacity = 0.35f
+                        role = coinRole,
+                        width = if (coin.kind == com.carromguide.engine.PieceKind.QUEEN) 2.2f * safeUnit else 1.5f * safeUnit,
+                        opacity = coinOpacity
                     )
                 )
             }
