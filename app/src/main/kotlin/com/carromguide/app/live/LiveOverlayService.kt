@@ -9,7 +9,11 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -38,8 +42,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Foreground service that captures the screen via [MediaProjection], detects the carrom
- * board/coins/striker on a background thread, and renders a hardware-accelerated,
- * touch-through transparent overlay right over gameplay via [WindowManager].
+ * board/coins/striker (largest disc) and live aim arrow direction at ~13 FPS, and renders
+ * a smooth, touch-through transparent overlay right over gameplay via [WindowManager].
  */
 class LiveOverlayService : Service() {
 
@@ -129,7 +133,6 @@ class LiveOverlayService : Service() {
         val screenH = metrics.heightPixels.coerceAtLeast(640)
         val density = metrics.densityDpi
 
-        // Capture at half resolution for ultra-smooth low-latency analysis.
         val captureW = (screenW / 2).coerceAtLeast(360)
         val captureH = (screenH / 2).coerceAtLeast(640)
 
@@ -140,7 +143,8 @@ class LiveOverlayService : Service() {
             setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
                 val now = System.currentTimeMillis()
-                if (isAnalyzing || now - lastAnalyzeMs < 140L) {
+                // Fast ~75ms throttle (~13 FPS) for smooth live striker/arrow tracking.
+                if (isAnalyzing || now - lastAnalyzeMs < 75L) {
                     image.close()
                     return@setOnImageAvailableListener
                 }
@@ -179,19 +183,27 @@ class LiveOverlayService : Service() {
                                     geometry = geom,
                                     striker = analysis.striker,
                                     coins = analysis.coins,
-                                    targetCoinId = analysis.primary?.coinId,
-                                    selectedPocketIndex = analysis.primary?.pocketIndex,
-                                    aimAngle = analysis.primary?.aimAngle ?: -Math.PI / 2.0,
-                                    solution = analysis.primary?.autoAim?.solution,
+                                    targetCoinId = analysis.activeSolution?.firstHitCoinId ?: analysis.primary?.coinId,
+                                    selectedPocketIndex = analysis.activeSolution?.pottedPocketIndex ?: analysis.primary?.pocketIndex,
+                                    aimAngle = analysis.activeAimAngle ?: -Math.PI / 2.0,
+                                    solution = analysis.activeSolution,
                                     settings = settings,
-                                    showHandle = false
+                                    showHandle = false,
+                                    pocketsOverride = analysis.pockets
                                 ),
                                 unit = metrics.density
                             )
                         } else GuidePlan()
                     } else GuidePlan()
 
-                    overlayView?.post { overlayView?.updatePlan(plan, settings) }
+                    val badge = if (analysis.striker != null) {
+                        val mode = if (analysis.isLiveArrowDetected) "AIM LIVE" else "BEST SHOT"
+                        "$mode · ${analysis.coins.size} coins"
+                    } else {
+                        "Scanning board…"
+                    }
+
+                    overlayView?.post { overlayView?.updatePlan(plan, settings, badge, metrics.density) }
                 } catch (_: Exception) {
                     // Ignore transient frame errors.
                 } finally {
@@ -244,10 +256,33 @@ class LiveOverlayService : Service() {
     private class OverlayCanvasView(context: Context) : View(context) {
         private var currentPlan: GuidePlan = GuidePlan()
         private var currentSettings = (context.applicationContext as CarromAimGuideApp).settingsStore.settings.value
+        private var statusText: String = "Scanning board…"
+        private var density: Float = 2.5f
 
-        fun updatePlan(plan: GuidePlan, settings: com.carromguide.engine.AimSettings) {
+        private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xB80A0C0B.toInt()
+        }
+        private val pillStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0xAAC6FF3D.toInt()
+            strokeWidth = 2.5f
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.LEFT
+        }
+
+        fun updatePlan(
+            plan: GuidePlan,
+            settings: com.carromguide.engine.AimSettings,
+            badge: String,
+            screenDensity: Float
+        ) {
             currentPlan = plan
             currentSettings = settings
+            statusText = badge
+            density = screenDensity
             invalidate()
         }
 
@@ -256,6 +291,17 @@ class LiveOverlayService : Service() {
             if (!currentPlan.isEmpty) {
                 GuideCanvasPainter.drawOnAndroidCanvas(canvas, currentPlan, currentSettings)
             }
+            // Subtle floating live status pill
+            val padX = 12f * density
+            val padY = 6f * density
+            textPaint.textSize = 11.5f * density
+            val textW = textPaint.measureText(statusText)
+            val left = 14f * density
+            val top = 44f * density
+            val rect = RectF(left, top, left + textW + padX * 2f, top + 24f * density)
+            canvas.drawRoundRect(rect, 12f * density, 12f * density, pillPaint)
+            canvas.drawRoundRect(rect, 12f * density, 12f * density, pillStroke)
+            canvas.drawText(statusText, left + padX, top + 16f * density, textPaint)
         }
     }
 

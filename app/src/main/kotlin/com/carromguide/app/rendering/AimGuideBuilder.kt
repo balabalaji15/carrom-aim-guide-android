@@ -48,7 +48,7 @@ object AimGuideBuilder {
         }
 
         // 1. Pockets
-        val pockets = settings.pockets
+        val pockets = input.pocketsOverride?.takeIf { it.isNotEmpty() } ?: settings.pockets
         for (pocket in pockets) {
             val center = imgPt(pocket.center)
             val radius = imgRad(pocket.center, pocket.radius)

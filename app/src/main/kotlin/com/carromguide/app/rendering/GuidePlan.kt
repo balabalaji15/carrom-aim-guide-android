@@ -110,5 +110,6 @@ data class GuideInput(
     val aimAngle: Double,
     val solution: ShotSolution?,
     val settings: AimSettings,
-    val showHandle: Boolean = true
+    val showHandle: Boolean = true,
+    val pocketsOverride: List<com.carromguide.engine.Pocket>? = null
 )

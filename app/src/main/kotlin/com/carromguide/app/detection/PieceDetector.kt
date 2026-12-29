@@ -15,23 +15,29 @@ import kotlin.math.min
 /**
  * Pure Kotlin connected-component disc detector for carrom coins & striker.
  *
- * Samples pixels inside the calibrated board quad, segments circular blobs distinct
- * from the playing surface background, filters out corner pockets, and classifies
- * each disc as Queen (red/pink), Black (dark neutral), White (bright), or Striker (larger).
+ * Key accuracy improvements:
+ * - Higher-resolution 400px analysis grid with 5x5 median wood background sampling.
+ * - Adaptive foreground color distance so white, black, and red/queen coins stand out cleanly.
+ * - Relative-size striker identification: the largest circular disc on the board
+ *   (especially near a baseline) is reliably promoted to Striker even under perspective scaling.
  */
 object PieceDetector {
 
-    private const val STRIKER_RADIUS_THRESHOLD = 28.5
-
-    private data class Candidate(val piece: CarromPiece, val score: Double)
+    private data class Candidate(
+        val position: Vec2,
+        val measuredRadius: Double,
+        val avgR: Double,
+        val avgG: Double,
+        val avgB: Double,
+        val score: Double
+    )
 
     fun detect(bitmap: Bitmap, geometry: BoardGeometry, pockets: List<Pocket>): List<CarromPiece> {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 64 || h < 64) return emptyList()
 
-        // Downscale for real-time speed while preserving coin clarity.
-        val maxDim = 320
+        val maxDim = 400
         val scale = min(1f, maxDim.toFloat() / max(w, h))
         val sw = max(32, (w * scale).toInt())
         val sh = max(32, (h * scale).toInt())
@@ -40,40 +46,43 @@ object PieceDetector {
         scaled.getPixels(pixels, 0, sw, 0, 0, sw, sh)
         if (scaled !== bitmap) scaled.recycle()
 
-        // Estimate background wood color using median samples near board quarters.
-        val bgSamplesR = mutableListOf<Int>()
-        val bgSamplesG = mutableListOf<Int>()
-        val bgSamplesB = mutableListOf<Int>()
-        for (bx in listOf(220.0, 350.0, 650.0, 780.0)) {
-            for (by in listOf(220.0, 350.0, 650.0, 780.0)) {
+        // 5x5 median background sample across interior of the board.
+        val bgRList = ArrayList<Int>(25)
+        val bgGList = ArrayList<Int>(25)
+        val bgBList = ArrayList<Int>(25)
+        val grid = listOf(180.0, 340.0, 500.0, 660.0, 820.0)
+        for (bx in grid) {
+            for (by in grid) {
                 val p = geometry.imagePoint(Vec2(bx, by))
                 val px = (p.x * scale).toInt().coerceIn(0, sw - 1)
                 val py = (p.y * scale).toInt().coerceIn(0, sh - 1)
                 val c = pixels[py * sw + px]
-                bgSamplesR.add(Color.red(c))
-                bgSamplesG.add(Color.green(c))
-                bgSamplesB.add(Color.blue(c))
+                bgRList.add(Color.red(c))
+                bgGList.add(Color.green(c))
+                bgBList.add(Color.blue(c))
             }
         }
-        val bgR = bgSamplesR.sorted()[bgSamplesR.size / 2]
-        val bgG = bgSamplesG.sorted()[bgSamplesG.size / 2]
-        val bgB = bgSamplesB.sorted()[bgSamplesB.size / 2]
+        val bgR = bgRList.sorted()[bgRList.size / 2]
+        val bgG = bgGList.sorted()[bgGList.size / 2]
+        val bgB = bgBList.sorted()[bgBList.size / 2]
 
-        // Mark foreground pixels inside the board quad.
+        // Foreground mask inside the board quad.
         val fg = BooleanArray(sw * sh)
         for (y in 0 until sh) {
             val origY = y / scale.toDouble()
+            val rowOff = y * sw
             for (x in 0 until sw) {
                 val origX = x / scale.toDouble()
                 val bp = geometry.boardPoint(Vec2(origX, origY))
-                if (bp.x < 12 || bp.x > geometry.size - 12 || bp.y < 12 || bp.y > geometry.size - 12) continue
-                val c = pixels[y * sw + x]
-                val dr = abs(Color.red(c) - bgR)
-                val dg = abs(Color.green(c) - bgG)
-                val db = abs(Color.blue(c) - bgB)
-                val dist = dr + dg + db
-                if (dist > 62) {
-                    fg[y * sw + x] = true
+                if (bp.x < 10 || bp.x > geometry.size - 10 || bp.y < 10 || bp.y > geometry.size - 10) continue
+                val c = pixels[rowOff + x]
+                val r = Color.red(c)
+                val g = Color.green(c)
+                val b = Color.blue(c)
+                val colorDist = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
+                val lumDiff = abs((0.299 * r + 0.587 * g + 0.114 * b) - (0.299 * bgR + 0.587 * bgG + 0.114 * bgB))
+                if (colorDist > 52 || lumDiff > 32.0) {
+                    fg[rowOff + x] = true
                 }
             }
         }
@@ -124,14 +133,14 @@ object PieceDetector {
                 if (y + 1 < sh && fg[idx + sw] && !visited[idx + sw]) { visited[idx + sw] = true; queue[tail++] = idx + sw }
             }
 
-            if (count < 16) continue
+            if (count < 14) continue
             val bw = (maxX - minX + 1).toDouble()
             val bh = (maxY - minY + 1).toDouble()
             val aspect = bw / max(1.0, bh)
-            if (aspect !in 0.62..1.6) continue
+            if (aspect !in 0.60..1.65) continue
 
             val fillRatio = count / (bw * bh)
-            if (fillRatio !in 0.45..0.96) continue
+            if (fillRatio !in 0.42..0.97) continue
 
             val centerPx = Vec2((sumX.toDouble() / count) / scale, (sumY.toDouble() / count) / scale)
             val radPx = ((bw + bh) / 4.0) / scale
@@ -139,66 +148,96 @@ object PieceDetector {
             if (!centerBoard.isFinite || centerBoard.x !in 0.0..geometry.size || centerBoard.y !in 0.0..geometry.size) continue
 
             val radBoard = geometry.boardRadius(centerPx, radPx)
-            if (radBoard !in 14.0..46.0) continue
+            if (radBoard !in 13.0..52.0) continue
 
             val nearPocket = pocketModels.any {
-                it.center.distance(centerBoard) < it.radius + radBoard * 0.7
+                it.center.distance(centerBoard) < it.radius + radBoard * 0.68
             }
             if (nearPocket) continue
 
-            val avgR = sumR.toDouble() / count
-            val avgG = sumG.toDouble() / count
-            val avgB = sumB.toDouble() / count
-            val kind = classify(radBoard, avgR, avgG, avgB)
-            val normalizedRadius = if (kind == PieceKind.STRIKER) BoardMetrics.DEFAULT_STRIKER_RADIUS else BoardMetrics.DEFAULT_COIN_RADIUS
-            val circularity = max(0.0, 1.0 - abs(fillRatio - Math.PI / 4.0) / 0.30)
-            val score = circularity + if (kind == PieceKind.STRIKER) 0.15 else 0.0
-
-            candidates.add(Candidate(CarromPiece(kind = kind, position = centerBoard, radius = normalizedRadius), score))
+            val circularity = max(0.0, 1.0 - abs(fillRatio - Math.PI / 4.0) / 0.32)
+            candidates.add(
+                Candidate(
+                    position = centerBoard,
+                    measuredRadius = radBoard,
+                    avgR = sumR.toDouble() / count,
+                    avgG = sumG.toDouble() / count,
+                    avgB = sumB.toDouble() / count,
+                    score = circularity
+                )
+            )
         }
 
-        return selectPieces(candidates, geometry.size)
+        return selectAndClassify(candidates, geometry.size)
     }
 
-    private fun classify(radiusBoard: Double, r: Double, g: Double, b: Double): PieceKind {
-        if (radiusBoard >= STRIKER_RADIUS_THRESHOLD) return PieceKind.STRIKER
+    private fun selectAndClassify(candidates: List<Candidate>, boardSize: Double): List<CarromPiece> {
+        if (candidates.isEmpty()) return emptyList()
+
+        // Deduplicate overlapping discs, preferring cleaner circular blobs.
+        val deduped = mutableListOf<Candidate>()
+        for (c in candidates.sortedWith(compareByDescending<Candidate> { it.score }.thenByDescending { it.measuredRadius })) {
+            val overlaps = deduped.any {
+                it.position.distance(c.position) < (it.measuredRadius + c.measuredRadius) * 0.58
+            }
+            if (!overlaps) deduped.add(c)
+        }
+
+        // Determine striker as the LARGEST circular disc on the board!
+        val sortedRadii = deduped.map { it.measuredRadius }.sorted()
+        val medianRadius = sortedRadii[sortedRadii.size / 2]
+        val strikerCandidate = deduped
+            .maxByOrNull { c ->
+                val nearBaseline = c.position.y >= boardSize * 0.72 || c.position.y <= boardSize * 0.28
+                c.measuredRadius + if (nearBaseline) 3.5 else 0.0
+            }
+            ?.takeIf { c ->
+                c.measuredRadius >= max(26.0, medianRadius * 1.14) ||
+                    (deduped.size == 1 && c.measuredRadius >= 24.0)
+            }
+
+        val accepted = mutableListOf<CarromPiece>()
+        var coinCount = 0
+
+        for (c in deduped) {
+            val isStriker = c === strikerCandidate
+            if (!isStriker && coinCount >= BoardMetrics.STANDARD_COIN_COUNT) continue
+
+            val kind = if (isStriker) {
+                PieceKind.STRIKER
+            } else {
+                classifyCoin(c.avgR, c.avgG, c.avgB)
+            }
+            val normalizedRadius = if (isStriker) {
+                BoardMetrics.DEFAULT_STRIKER_RADIUS
+            } else {
+                BoardMetrics.DEFAULT_COIN_RADIUS
+            }
+            val clampedPos = c.position.clamped(normalizedRadius, boardSize - normalizedRadius)
+            accepted.add(CarromPiece(kind = kind, position = clampedPos, radius = normalizedRadius))
+            if (!isStriker) coinCount++
+        }
+
+        val coins = accepted.filter { it.kind != PieceKind.STRIKER }
+            .sortedWith(compareBy({ it.position.y }, { it.position.x }))
+        val strikers = accepted.filter { it.kind == PieceKind.STRIKER }
+        return coins + strikers
+    }
+
+    private fun classifyCoin(r: Double, g: Double, b: Double): PieceKind {
         val brightness = 0.299 * r + 0.587 * g + 0.114 * b
         val maxC = max(r, max(g, b))
         val minC = min(r, min(g, b))
         val saturation = if (maxC > 1.0) (maxC - minC) / maxC else 0.0
 
-        if (r > 70 && r > g * 1.28 && r > b * 1.28 && (r - max(g, b)) > 26 && saturation > 0.32) {
+        // Queen: red / pink / magenta tint
+        if (r > 68 && r > g * 1.24 && r > b * 1.20 && (r - max(g, b)) > 22 && saturation > 0.28) {
             return PieceKind.QUEEN
         }
-        if (brightness < 105 && saturation < 0.45) {
+        // Black coin: dark neutral
+        if (brightness < 110 && saturation < 0.48) {
             return PieceKind.BLACK
         }
         return PieceKind.WHITE
-    }
-
-    private fun selectPieces(candidates: List<Candidate>, boardSize: Double): List<CarromPiece> {
-        val sorted = candidates.sortedByDescending { it.score }
-        val accepted = mutableListOf<CarromPiece>()
-        var strikerAccepted = false
-        var coinCount = 0
-
-        for (c in sorted) {
-            val p = c.piece
-            if (p.kind == PieceKind.STRIKER) {
-                if (strikerAccepted) continue
-            } else if (coinCount >= BoardMetrics.STANDARD_COIN_COUNT) {
-                continue
-            }
-            val overlaps = accepted.any { it.position.distance(p.position) < (it.radius + p.radius) * 0.62 }
-            if (overlaps) continue
-
-            val clamped = p.copy(position = p.position.clamped(p.radius, boardSize - p.radius))
-            accepted.add(clamped)
-            if (clamped.kind == PieceKind.STRIKER) strikerAccepted = true else coinCount++
-        }
-
-        val coins = accepted.filter { it.kind != PieceKind.STRIKER }.sortedWith(compareBy({ it.position.y }, { it.position.x }))
-        val strikers = accepted.filter { it.kind == PieceKind.STRIKER }
-        return coins + strikers
     }
 }
